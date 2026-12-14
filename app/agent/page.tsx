@@ -5,24 +5,28 @@
  * Paid fence: Free teaser vs Lab Pro ≤ $20.
  */
 
-import { Suspense, useEffect, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
-import type { LabRun, AgentTurnResult } from '@/lib/agent/types';
+import type { LabRun, LabRunStatus, AgentTurnResult } from '@/lib/agent/types';
 import type { GeneratedFile } from '@/lib/muse';
-import { LAB_PLANS, LAB_PRO_MAX_PRICE_USD } from '@/lib/lab-plan';
+import { LAB_PRO_MAX_PRICE_USD } from '@/lib/lab-plan';
+import { agentRunToHistory, saveRun } from '@/lib/history';
 import { StudioButton } from '../studio-button';
 import { UsagePanel } from '../usage-panel';
 
-async function post<T>(body: unknown): Promise<
+type ApiResult<T> =
   | { ok: true; value: T; meter?: unknown; plans?: unknown; error?: string }
-  | { ok: false; error: string; missing?: string; upgrade?: boolean; meter?: unknown }
-> {
-  const res = await fetch('/api/lab/agent', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  const text = await res.text();
+  | { ok: false; error: string; missing?: string; upgrade?: boolean; meter?: unknown };
+
+/** A dropped connection becomes a result the page can show, never a thrown TypeError in the Next overlay. */
+async function call<T>(init: RequestInit, query = ''): Promise<ApiResult<T>> {
+  let res: Response;
+  try {
+    res = await fetch(`/api/lab/agent${query}`, init);
+  } catch {
+    return { ok: false, error: 'Could not reach the Lab server (network error or the connection timed out). Check it is running and try again.' };
+  }
+  const text = await res.text().catch(() => '');
   if (!text) return { ok: false, error: `Empty response (HTTP ${res.status})` };
   try {
     return JSON.parse(text);
@@ -31,12 +35,51 @@ async function post<T>(body: unknown): Promise<
   }
 }
 
+function post<T>(body: unknown): Promise<ApiResult<T>> {
+  return call<T>({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+}
+
+const POLL_MS = 2000;
+/** A turn is one Muse call plus one tool; the photo GPU wake is the slow case at ~90s. Past this the server has lost the run. */
+const STALE_MS = 5 * 60_000;
+const SETTLED: ReadonlySet<LabRunStatus> = new Set(['done', 'failed', 'needs_input', 'needs_client', 'awaiting_signoff', 'paused']);
+
+/**
+ * `start` / `resume` answer as soon as the run is saved; the turns finish on the
+ * server afterwards. Poll until the run settles, reporting each saved turn so
+ * the console fills in while waiting.
+ */
+async function settle(first: LabRun, onTurn: (run: LabRun) => void): Promise<ApiResult<AgentTurnResult>> {
+  let run = first;
+  while (!SETTLED.has(run.status)) {
+    onTurn(run);
+    await new Promise((r) => setTimeout(r, POLL_MS));
+    const r = await call<LabRun>({ method: 'GET' }, `?runId=${encodeURIComponent(run.id)}`);
+    if (!r.ok) return r;
+    run = r.value;
+    if (Date.now() - run.updatedAt > STALE_MS) {
+      return { ok: false, error: 'The run stopped reporting progress. Start it again.' };
+    }
+  }
+  return {
+    ok: true,
+    value: {
+      run,
+      needsClientSandbox: run.status === 'needs_client',
+      needsHuman: run.status === 'needs_input' || run.status === 'awaiting_signoff',
+    },
+  };
+}
+
 function AgentPageInner() {
   const params = useSearchParams();
-  const [kind, setKind] = useState<'idea' | 'paper'>('idea');
+  const [kind, setKind] = useState<'idea' | 'paper' | 'photo'>('idea');
   const [input, setInput] = useState('');
-  const [planTier, setPlanTier] = useState<'free' | 'pro'>('free');
+  const [photo, setPhoto] = useState<string | null>(null);
+  const [photoName, setPhotoName] = useState<string | null>(null);
   const [run, setRun] = useState<LabRun | null>(null);
+  const [savedId, setSavedId] = useState<string | null>(null);
+  const savedRuns = useRef(new Set<string>());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [upgrade, setUpgrade] = useState(false);
@@ -45,10 +88,20 @@ function AgentPageInner() {
     const q = params.get('q');
     if (q) setInput(q);
     const k = params.get('kind');
-    if (k === 'paper' || k === 'idea') setKind(k);
+    if (k === 'paper' || k === 'idea' || k === 'photo') setKind(k);
   }, [params]);
 
-  async function applyResult(r: { ok: true; value: AgentTurnResult } | { ok: false; error: string; missing?: string; upgrade?: boolean }) {
+  // Save each finished run to History once, like /idea and /paper do.
+  useEffect(() => {
+    if (!run || savedRuns.current.has(run.id)) return;
+    const entry = agentRunToHistory(run);
+    if (!entry) return;
+    savedRuns.current.add(run.id);
+    setSavedId(saveRun(entry)?.id ?? null);
+  }, [run]);
+
+  async function applyResult(first: ApiResult<{ run: LabRun }>) {
+    const r = first.ok ? await settle(first.value.run, setRun) : first;
     if (!r.ok) {
       setError(r.missing ? `${r.error}. Set ${r.missing} in .env.local (from Cursor / Claude Code Muse keys).` : r.error);
       setUpgrade(!!r.upgrade);
@@ -70,18 +123,51 @@ function AgentPageInner() {
     setBusy(true);
     setError(null);
     setRun(null);
-    const r = await post<AgentTurnResult>({ action: 'start', kind, input, planTier });
+    setSavedId(null);
+    // Photo runs carry the image on the run; the controller calls segment_photo with {}.
+    const r = await post<{ run: LabRun }>(
+      kind === 'photo' && photo
+        ? { action: 'start', kind, input, image: photo }
+        : { action: 'start', kind, input },
+    );
     await applyResult(r);
+  }
+
+  /** Read a hardware photo as a data URL (route cap ~3MB chars; shrink first if larger). */
+  async function pickPhoto(file: File | undefined) {
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setError('Pick an image file (JPEG/PNG) of the hardware.');
+      return;
+    }
+    const text = await new Promise<string>((resolve, reject) => {
+      const fr = new FileReader();
+      fr.onload = () => resolve(String(fr.result));
+      fr.onerror = () => reject(new Error('Could not read the photo.'));
+      fr.readAsDataURL(file);
+    });
+    if (text.length > 3_000_000) {
+      setError(`Photo is ${(text.length / 1e6).toFixed(1)}MB; shrink it under ~2MB and try again.`);
+      return;
+    }
+    setPhoto(text);
+    setPhotoName(file.name);
+    setError(null);
   }
 
   async function resume(patch: Record<string, unknown>) {
     if (!run) return;
     setBusy(true);
-    const r = await post<AgentTurnResult>({ action: 'resume', runId: run.id, ...patch });
+    const r = await post<{ run: LabRun }>({ action: 'resume', runId: run.id, ...patch });
     await applyResult(r);
   }
 
   async function runClientSandbox(current: LabRun) {
+    // Photo runs produce a parts list, not code — nothing to execute in a sandbox.
+    if (current.kind === 'photo' || !(current.files?.length ?? 0)) {
+      setBusy(false);
+      return;
+    }
     try {
       const runner =
         current.kind === 'idea'
@@ -115,7 +201,8 @@ function AgentPageInner() {
       )
       .join('\n\n') ?? '';
 
-  const canExportCitations = planTier === 'pro' || run?.planTier === 'pro';
+  // The server decides the plan (LAB_PLAN); a picker here let anyone choose Pro.
+  const canExportCitations = run?.planTier === 'pro';
 
   return (
     <div className="grid gap-6 lg:grid-cols-[1fr_1.1fr]">
@@ -131,40 +218,53 @@ function AgentPageInner() {
             Kind
             <select
               value={kind}
-              onChange={(e) => setKind(e.target.value as 'idea' | 'paper')}
+              onChange={(e) => setKind(e.target.value as 'idea' | 'paper' | 'photo')}
               className="rounded border border-[var(--line)] bg-[var(--surface)] px-2 py-1"
             >
               <option value="idea">Idea</option>
               <option value="paper">Paper</option>
+              <option value="photo">Photo</option>
             </select>
           </label>
-          <label className="flex items-center gap-2">
-            Plan
-            <select
-              value={planTier}
-              onChange={(e) => setPlanTier(e.target.value as 'free' | 'pro')}
-              className="rounded border border-[var(--line)] bg-[var(--surface)] px-2 py-1"
-            >
-              <option value="free">
-                Free — {LAB_PLANS.free.labRunsPerMonth} runs
-              </option>
-              <option value="pro">
-                Lab Pro ${LAB_PLANS.pro.priceUsd} — {LAB_PLANS.pro.labRunsPerMonth} runs
-              </option>
-            </select>
-          </label>
+          {run ? (
+            <span className="flex items-center gap-2 text-[var(--muted)]">
+              Plan: {run.planTier === 'pro' ? 'Lab Pro' : 'Free'}
+            </span>
+          ) : null}
         </div>
 
         <textarea
           value={input}
           onChange={(e) => setInput(e.target.value)}
           rows={kind === 'paper' ? 12 : 5}
-          placeholder={kind === 'paper' ? 'Paste paper abstract / claim…' : 'Describe the idea to prototype…'}
+          placeholder={
+            kind === 'paper'
+              ? 'Paste paper abstract / claim…'
+              : kind === 'photo'
+                ? 'What hardware is in the photo? (e.g. ESP32 soil-moisture rig)'
+                : 'Describe the idea to prototype…'
+          }
           className="w-full rounded-md border border-[var(--line)] bg-[var(--surface)] p-3 text-sm outline-none focus:border-[var(--accent)]"
         />
+        {kind === 'photo' && (
+          <div className="grid gap-1 text-sm">
+            <label className="flex w-fit cursor-pointer items-center gap-2 rounded border border-[var(--line)] px-3 py-1.5">
+              {photoName ? `Photo: ${photoName}` : 'Attach hardware photo'}
+              <input
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={(e) => void pickPhoto(e.target.files?.[0])}
+              />
+            </label>
+            <p className="text-xs text-[var(--muted)]">
+              SAM 3 outlines each part; Muse names them. First run can take 30–90s while the GPU wakes.
+            </p>
+          </div>
+        )}
         <button
           onClick={start}
-          disabled={busy || input.trim().length < 5}
+          disabled={busy || (kind === 'photo' ? !photo : input.trim().length < 5)}
           className="w-fit rounded-md bg-[var(--accent)] px-4 py-2 text-sm font-medium text-black disabled:opacity-40"
         >
           {busy ? 'Running…' : 'Start Muse agent'}
@@ -176,11 +276,35 @@ function AgentPageInner() {
           </p>
         )}
 
-        {run && (run.status === 'needs_input' || run.status === 'awaiting_signoff') && (
+        {run && (run.status === 'needs_input' || run.status === 'awaiting_signoff' || run.stopReason === 'photo_upload') && (
           <div className="rounded-md border border-[var(--line)] bg-[var(--surface)] p-3 text-sm">
             <p className="font-medium">Human in the loop</p>
             <p className="mt-1 text-[var(--muted)]">Status: {run.status} · {run.stopReason ?? '—'}</p>
             <div className="mt-3 flex flex-wrap gap-2">
+              {run.stopReason === 'photo_upload' && (
+                <label className="flex cursor-pointer items-center gap-2 rounded bg-[var(--accent)] px-3 py-1.5 text-black">
+                  {photoName ? `Attached: ${photoName} — send` : 'Attach photo'}
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const f = e.target.files?.[0];
+                      if (!f) return;
+                      await pickPhoto(f);
+                    }}
+                  />
+                </label>
+              )}
+              {run.stopReason === 'photo_upload' && photo && (
+                <button
+                  className="rounded border border-[var(--line)] px-3 py-1.5"
+                  disabled={busy}
+                  onClick={() => resume({ image: photo })}
+                >
+                  Send photo & continue
+                </button>
+              )}
               {run.stopReason === 'approve_plan' && (
                 <button
                   className="rounded bg-[var(--accent)] px-3 py-1.5 text-black"
@@ -218,6 +342,15 @@ function AgentPageInner() {
           </div>
         )}
 
+        {run?.partsMarkdown ? (
+          <div className="rounded-md border border-[var(--line)] p-3 text-sm">
+            <h2 className="text-xs uppercase tracking-wide text-[var(--muted)]">
+              Parts list{run.parts?.length ? ` (${run.parts.length})` : ''}
+            </h2>
+            <pre className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap text-xs">{run.partsMarkdown}</pre>
+          </div>
+        ) : null}
+
         {run?.files?.length ? (
           <div className="grid gap-2">
             <h2 className="text-xs uppercase tracking-wide text-[var(--muted)]">Files</h2>
@@ -233,7 +366,7 @@ function AgentPageInner() {
                 idea={run.input}
                 summary={run.plan?.summary}
                 files={run.files}
-                runId={run.id}
+                runId={savedId}
               />
             ) : null}
           </div>
@@ -281,6 +414,7 @@ function AgentPageInner() {
             <p className="mb-2 text-[var(--muted)]">
               run {run.id} · turn {run.turn} · {run.status}
               {run.verdict ? ` · verdict ${run.verdict.verdict}` : ''}
+              {run.scale ? <span id="agent-scale" className="block">scale (this run vs paper) · {run.scale}</span> : null}
             </p>
           )}
           <ol className="grid gap-2">

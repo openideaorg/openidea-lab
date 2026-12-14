@@ -2,7 +2,7 @@
  * Lab agent run record — handbook-shaped state for the Muse-only tool loop.
  */
 
-import type { Plan, GeneratedFile } from '../muse';
+import type { Plan, GeneratedFile, LabelledPart } from '../muse';
 import type { Resource } from '../openidea';
 import type { UsageEntry } from '../usage-types';
 
@@ -49,6 +49,8 @@ export interface Citation {
 export interface LabVerdict {
   verdict: 'matches' | 'partial' | 'no';
   reason: string;
+  /** The single extra check that would raise this toward matches (absent when matches). Mirrors lib/muse.ts Verdict so the agent loop and one-shot flows render the same verdict box. */
+  missing?: string;
 }
 
 export interface LabRun {
@@ -62,7 +64,19 @@ export interface LabRun {
   plan?: Plan;
   planApproved?: boolean;
   files: GeneratedFile[];
+  /** Testable claim the draft step extracted (paper runs). Judged, not the raw paste. */
+  claim?: string;
+  /** Paper runs: what this CPU-only sandbox run computes vs the paper's setting (README "Scale:" line). */
+  scale?: string;
   figures?: string[];
+  /** Photo runs: the uploaded image (data URL) lives on the run so segment_photo can reuse it across turns. */
+  photoImage?: string;
+  /** SAM boxes without masks — masks are full-size PNG data URLs and would bloat the progress store. */
+  photoSegments?: { index: number; bbox: [number, number, number, number]; score: number }[];
+  /** Muse names for each segment, in segment order. */
+  parts?: LabelledPart[];
+  /** Enriched parts-list markdown (Muse + OpenIdea context). */
+  partsMarkdown?: string;
   citations: Citation[];
   sandbox?: { ok: boolean; output?: string; error?: string; previewUrl?: string };
   verdict?: LabVerdict;
