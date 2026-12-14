@@ -184,6 +184,23 @@ export async function exportCitations(
 }
 
 /**
+ * A DOI read out of prose often carries the sentence's punctuation:
+ * "(…, doi:10.1109/5.726791):" matched as "10.1109/5.726791):", which the
+ * platform cannot resolve. Drop trailing . , ; : and any ")" or "]" that does
+ * not close a bracket inside the DOI (some DOIs legitimately contain "(…)").
+ */
+function trimDoi(doi: string): string {
+  let d = doi;
+  for (;;) {
+    const last = d.slice(-1);
+    if (/[.,;:]/.test(last)) d = d.slice(0, -1);
+    else if (last === ')' && (d.match(/\(/g)?.length ?? 0) < (d.match(/\)/g)?.length ?? 0)) d = d.slice(0, -1);
+    else if (last === ']' && (d.match(/\[/g)?.length ?? 0) < (d.match(/\]/g)?.length ?? 0)) d = d.slice(0, -1);
+    else return d;
+  }
+}
+
+/**
  * Detect ALL arXiv ids / DOIs in free text, deduped and capped, so one paste
  * of several references resolves every paper (C1: the agent is not single-paper-only).
  * `detectPaperId` below stays the single-id fast path for the common case.
@@ -204,7 +221,7 @@ export function detectPaperIds(text: string, max = 5): PaperResolveInput[] {
   }
   const doiRe = /doi:\s*(10\.\d{4,9}\/[-._;()/:A-Z0-9]+)|doi\.org\/(10\.\d{4,9}\/[-._;()/:A-Z0-9]+)/gi;
   for (const m of text.matchAll(doiRe)) {
-    const id = m[1] ?? m[2] ?? '';
+    const id = trimDoi(m[1] ?? m[2] ?? '');
     if (!id) continue;
     const key = `doi:${id.toLowerCase()}`;
     if (seen.has(key)) continue;
@@ -224,7 +241,7 @@ export function detectPaperId(text: string): PaperResolveInput | null {
   const doi =
     text.match(/\bdoi:\s*(10\.\d{4,9}\/[-._;()/:A-Z0-9]+)/i)?.[1] ||
     text.match(/doi\.org\/(10\.\d{4,9}\/[-._;()/:A-Z0-9]+)/i)?.[1];
-  if (doi) return { doi };
+  if (doi) return { doi: trimDoi(doi) };
   return null;
 }
 

@@ -10,6 +10,7 @@
 import type { LabelledPart, Verdict } from './muse';
 import type { Plan, GeneratedFile } from './muse';
 import type { Resource } from './openidea';
+import type { LabRun } from './agent/types';
 
 export type RunKind = 'idea' | 'paper' | 'photo';
 
@@ -49,6 +50,29 @@ export interface SavedRun {
 }
 
 export type NewRun = Omit<SavedRun, 'id' | 'createdAt'>;
+
+/**
+ * A finished /agent run as a History entry, or null while it is still going.
+ * The agent console kept its runs only on the server, so they never reached
+ * History (and could not be exported) like /idea and /paper runs do.
+ */
+export function agentRunToHistory(run: LabRun): NewRun | null {
+  if (run.status !== 'done' && run.stopReason !== 'submitted') return null;
+  return {
+    kind: run.kind,
+    title: run.input.replace(/\s+/g, ' ').trim().slice(0, 70),
+    input: run.input,
+    plan: run.plan,
+    files: run.files.length ? run.files : undefined,
+    figures: run.figures,
+    claim: run.claim,
+    scale: run.scale,
+    verdict: run.verdict,
+    markdown: run.partsMarkdown,
+    parts: run.parts,
+    context: run.resources.length ? run.resources : undefined,
+  };
+}
 
 const KEY = 'openidea-lab:runs';
 const MAX = 20;

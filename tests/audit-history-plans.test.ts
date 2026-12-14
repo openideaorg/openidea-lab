@@ -17,11 +17,12 @@ vi.mock('@/lib/agent/loop', async (orig) => ({
 const overBudget = vi.fn(async (): Promise<string | null> => null);
 vi.mock('@/lib/budget', async (orig) => ({ ...(await orig<typeof import('@/lib/budget')>()), overBudget: () => overBudget() }));
 
-import { listRuns, parseRunImport, runToBibtex, runToMarkdown, saveRun, type NewRun, type SavedRun } from '@/lib/history';
+import { agentRunToHistory, listRuns, parseRunImport, runToBibtex, runToMarkdown, saveRun, type NewRun, type SavedRun } from '@/lib/history';
 import { getLabPlan, LAB_PLANS, LAB_PRO_MAX_PRICE_USD } from '@/lib/lab-plan';
 import { labRunUsage, takeLabRunSlot } from '@/lib/agent/meter';
+import type { LabRun } from '@/lib/agent/types';
 
-const ENV_KEYS = ['LAB_PLAN', 'LAB_PRO_PRICE_USD', 'META_API_KEY', 'LAB_PASSCODE', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL', 'KV_REST_API_TOKEN', 'LAB_RATE_LIMIT_PER_HOUR'];
+const ENV_KEYS = ['LAB_PLAN', 'LAB_PRO_PRICE_USD', 'META_API_KEY', 'LAB_PASSCODE', 'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL', 'KV_REST_API_TOKEN', 'LAB_RATE_LIMIT_PER_HOUR', 'LAB_TRUST_PROXY', 'VERCEL'];
 const savedEnv: Record<string, string | undefined> = {};
 
 class MemStorage {
@@ -114,6 +115,30 @@ describe('Lane E: history list, export and import', () => {
   });
 });
 
+// Regression: /agent runs lived only on the server and never reached History.
+describe('Lane E: /agent runs reach History', () => {
+  const agentRun = (over: Partial<LabRun> = {}) => ({
+    id: 'run1', kind: 'paper', input: 'Reproduce   arXiv:1812.11118 double descent', planTier: 'free',
+    resources: paperRun.context, files: paperRun.files, claim: paperRun.claim, scale: paperRun.scale,
+    verdict: paperRun.verdict, citations: [], usage: [], status: 'done', turn: 6, messages: [], console: [],
+    fixCount: 0, submitRefusals: 0, createdAt: 1, updatedAt: 2, ...over,
+  }) as LabRun;
+
+  it('a finished run becomes a History entry that lists and exports like the others', () => {
+    const entry = agentRunToHistory(agentRun());
+    expect(entry).toMatchObject({ kind: 'paper', title: 'Reproduce arXiv:1812.11118 double descent', claim: paperRun.claim, verdict: paperRun.verdict });
+    const saved = saveRun(entry!);
+    expect(listRuns()[0].id).toBe(saved!.id);
+    expect(parseRunImport(JSON.stringify(saved))).toMatchObject({ claim: paperRun.claim });
+  });
+
+  it('a run still going (or paused for input) is not saved', () => {
+    expect(agentRunToHistory(agentRun({ status: 'running' }))).toBeNull();
+    expect(agentRunToHistory(agentRun({ status: 'needs_input' }))).toBeNull();
+    expect(agentRunToHistory(agentRun({ status: 'awaiting_signoff', stopReason: 'submitted' }))).not.toBeNull();
+  });
+});
+
 describe('Lane F: plans and limits', () => {
   it('F plan table: Free 2 runs at $0, Pro 25 runs at <= $20', () => {
     expect(LAB_PLANS.free.labRunsPerMonth).toBe(2);
@@ -189,49 +214,33 @@ describe('Lane F: plans and limits', () => {
       expect(await labRunUsage('free')).toMatchObject({ used: 0 });
     });
 
-    // BUG (high): planTier comes from the request body (z.enum(['free','pro']))
+    // Regression (was high): planTier came from the request body (z.enum(['free','pro']))
     // and the /agent page offers it as a dropdown. Anyone can send
     // planTier:'pro' and get 25 runs + Pro features without paying.
     // app/api/lab/agent/route.ts:85.
-    it.skip('F1 route: Free visitor cannot self-select Pro to bypass the 2-run limit', async () => {
+    it('F1 route: Free visitor cannot self-select Pro to bypass the 2-run limit', async () => {
       process.env.META_API_KEY = 'fake-not-a-key';
       await start(); await start();
       expect((await start({ planTier: 'pro' })).status).toBe(402);
     });
-    it('F1 route (documents current behaviour): planTier "pro" in the body bypasses the Free limit', async () => {
-      process.env.META_API_KEY = 'fake-not-a-key';
-      await start(); await start();
-      expect((await start()).status).toBe(402);
-      expect((await start({ planTier: 'pro' })).status).toBe(200);
-    });
 
-    // BUG (medium): the meter slot is taken before overBudget(); a run refused
+    // Regression: the meter slot was taken before overBudget(); a run refused
     // with 429 for budget still burns one of the visitor's 2 Free runs.
-    it.skip('F1 route: a budget-blocked start does not consume a Free run', async () => {
+    it('F1 route: a budget-blocked start does not consume a Free run', async () => {
       process.env.META_API_KEY = 'fake-not-a-key';
       overBudget.mockResolvedValue('paused');
       expect((await start()).status).toBe(429);
       expect(await labRunUsage('free')).toMatchObject({ used: 0 });
     });
-    it('F1 route (documents current behaviour): budget-blocked start consumes a Free run', async () => {
-      process.env.META_API_KEY = 'fake-not-a-key';
-      overBudget.mockResolvedValue('paused');
-      expect((await start()).status).toBe(429);
-      expect(await labRunUsage('free')).toMatchObject({ used: 1 });
-    });
 
-    // BUG (medium): the route never passes an ownerId, so every visitor shares
+    // Regression: the route never passed an ownerId, so every visitor shares
     // the 'anon' bucket: two visitors together exhaust Free for everyone on
     // that instance (and with Redis, for the whole deployment) for the month.
-    it.skip('F1 route: Free allowance is per visitor', async () => {
+    it('F1 route: Free allowance is per visitor', async () => {
       process.env.META_API_KEY = 'fake-not-a-key';
+      process.env.LAB_TRUST_PROXY = '1'; // as behind a proxy; without it every caller is 'local'
       await start({}, '10.0.0.1'); await start({}, '10.0.0.2');
       expect((await start({}, '10.0.0.3')).status).toBe(200);
-    });
-    it('F1 route (documents current behaviour): Free allowance is shared by all visitors', async () => {
-      process.env.META_API_KEY = 'fake-not-a-key';
-      await start({}, '10.0.0.1'); await start({}, '10.0.0.2');
-      expect((await start({}, '10.0.0.3')).status).toBe(402);
     });
   });
 });

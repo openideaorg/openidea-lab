@@ -229,28 +229,22 @@ describe('lane B: Open in Studio', () => {
     expect(f).not.toHaveBeenCalled();
   });
 
-  // Documents current behaviour of the bug below (passes today).
-  it('CURRENT: labRunId null (History unavailable) is rejected with 400', async () => {
-    studioUpstream();
-    const res = await studioPOST(post(studioBody({ labRunId: null })));
-    expect(res.status).toBe(400);
-  });
 
-  // BUG: studio-button.tsx sends `labRunId: runId` and runId is null whenever
+  // Regression: studio-button.tsx sends `labRunId: runId` and runId is null whenever
   // saveRun() failed (private mode / full storage; flow.tsx:167). The route's
   // schema is z.string().optional(), which rejects null, so Open in Studio
   // always fails with "Bad request: check the title, idea and file sizes."
   // flow.tsx:217-223 promises the Studio handoff still works in that case.
-  it.skip('labRunId null is accepted (handoff works without History)', async () => {
+  it('labRunId null is accepted (handoff works without History)', async () => {
     studioUpstream();
     const res = await studioPOST(post(studioBody({ labRunId: null })));
     expect(res.status).toBe(200);
   });
 
-  // BUG: the plan from Muse is not validated or capped (lib/muse.ts planIdea),
+  // Regression: the plan from Muse is not validated or capped (lib/muse.ts planIdea),
   // but the Studio route caps steps at 8, exists/missing at 12 x 300 chars and
   // summary at 4000. A chatty plan makes Open in Studio fail with 400.
-  it.skip('a plan with more than 8 steps or long "exists" items still hands off', async () => {
+  it('a plan with more than 8 steps or long "exists" items still hands off', async () => {
     studioUpstream();
     const res = await studioPOST(post(studioBody({ steps: Array.from({ length: 9 }, (_, i) => `step ${i}`), exists: ['x'.repeat(301)] })));
     expect(res.status).toBe(200);

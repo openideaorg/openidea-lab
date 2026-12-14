@@ -285,7 +285,8 @@ describe('A: flow.tsx Try again wiring (static; no DOM in this suite)', () => {
   const src = readFileSync(path.resolve(__dirname, '../app/flow.tsx'), 'utf8');
 
   it('renders "Try again" only on step failed with an error, wired to start()', () => {
-    const block = src.slice(src.indexOf('{error && ('), src.indexOf('Try again') + 40);
+    const at = src.indexOf('{error && (');
+    const block = src.slice(at, src.indexOf('Try again', at) + 40);
     expect(block).toMatch(/step === 'failed'/);
     expect(block).toMatch(/onClick=\{start\}/);
   });
@@ -295,10 +296,10 @@ describe('A: flow.tsx Try again wiring (static; no DOM in this suite)', () => {
     expect(src).toMatch(/function fail[\s\S]*?setStep\('failed'\)/);
   });
 
-  // Finding (medium): post() does not catch a rejected fetch (server unreachable / dropped connection).
+  // Regression (was medium): post() did not catch a rejected fetch (server unreachable / dropped connection).
   // start() then throws out of the click handler, step stays 'searching' and the button reads
   // "searching..." forever with no error and no Try again.
-  it.skip('post() catches a network rejection so the flow reaches failed', () => {
+  it('post() catches a network rejection so the flow reaches failed', () => {
     const post = src.slice(src.indexOf('async function post'), src.indexOf('export function FlowPage'));
     expect(post).toMatch(/catch/); // currently only JSON.parse is in a try
     expect(post).toMatch(/try\s*\{\s*(const|let)?\s*\w*\s*=?\s*await fetch/);

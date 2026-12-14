@@ -105,9 +105,9 @@ describe('C1 multi-paper resolve (demo/paid/pro-run.json input)', () => {
     expect(ids[1].doi?.startsWith(DOI)).toBe(true);
   });
 
-  // BUG: the DOI character class allows ")" and ":", so "(…, doi:10.1109/5.726791):"
+  // Regression: the DOI character class allows ")" and ":", so "(…, doi:10.1109/5.726791):"
   // captures "10.1109/5.726791):" and the platform is asked for a DOI that does not exist.
-  bug('detectPaperIds strips trailing ")" / ":" from a DOI in prose', () => {
+  it('detectPaperIds strips trailing ")" / ":" from a DOI in prose', () => {
     expect(detectPaperIds(proRun.input)[1]).toEqual({ doi: DOI });
   });
 
@@ -146,28 +146,28 @@ describe('C1 multi-paper resolve (demo/paid/pro-run.json input)', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  // BUG: with no args, resolvePaperTool fills the single-id path from detectPaperId(run.input)
+  // Regression: with no args, resolvePaperTool fills the single-id path from detectPaperId(run.input)
   // first, so `wanted` is never empty and detectPaperIds (multi) never runs. The playbook says
   // resolve_paper "resolves every id in the pasted text"; on the demo input only the arXiv paper
   // is resolved and the dropout DOI is silently dropped.
-  bug('resolve_paper with no args resolves every id in the pasted multi-paper input', async () => {
+  it('resolve_paper with no args resolves every id in the pasted multi-paper input', async () => {
     fakePlatform();
     const run = paperRun({ resources: [] });
     const obs = JSON.parse((await runTool(run, { name: 'resolve_paper', args: {} })).observation);
     expect(obs.count).toBe(2);
   });
 
-  // BUG: line "wanted.length === 1 && detectPaperId(run.input)" then rewrites run.input to the
+  // Regression: line "wanted.length === 1 && detectPaperId(run.input)" then rewrites run.input to the
   // first paper's abstract, so the comparison request ("Compare … with the dropout paper …") is lost.
-  bug('resolve_paper keeps a multi-paper paste as the run input', async () => {
+  it('resolve_paper keeps a multi-paper paste as the run input', async () => {
     fakePlatform();
     const run = paperRun({ resources: [] });
     await runTool(run, { name: 'resolve_paper', args: {} });
     expect(run.input).toBe(proRun.input);
   });
 
-  // BUG: same overwrite for a short (<200 chars) multi-id paste even when both ids are passed explicitly.
-  bug('a short multi-paper paste is not replaced by the first abstract', async () => {
+  // Regression: same overwrite for a short (<200 chars) multi-id paste even when both ids are passed explicitly.
+  it('a short multi-paper paste is not replaced by the first abstract', async () => {
     fakePlatform();
     const input = `Compare arXiv:${ARXIV} with doi:${DOI} on synthetic data`;
     const run = paperRun({ input, resources: [] });
@@ -405,23 +405,16 @@ describe('C5 Open in Studio description', () => {
     expect(sent[0].description).toContain('Scale (this run vs paper)');
   });
 
-  // BUG: flow.tsx passes runId={savedId}, which is null when History could not save
+  // Regression: flow.tsx passes runId={savedId}, which is null when History could not save
   // (private mode / full storage). StudioButton sends labRunId:null, and the schema's
   // z.string().optional() rejects null, so Open in Studio answers 400 "Bad request".
   // Confirmed live: curl POST :3100/api/lab/studio with "labRunId":null -> 400.
-  bug('POST /api/lab/studio accepts labRunId:null (History unavailable)', async () => {
+  it('POST /api/lab/studio accepts labRunId:null (History unavailable)', async () => {
     studioFake();
     const res = await post({ ...base, labRunId: null, apiKey: 'oi_user_key_fake' });
     expect(res.status).toBe(200);
   });
 
-  it('POST /api/lab/studio with labRunId:null currently answers 400 (documents the bug above)', async () => {
-    const fetchMock = vi.fn();
-    vi.stubGlobal('fetch', fetchMock);
-    const res = await post({ ...base, labRunId: null, apiKey: 'oi_user_key_fake' });
-    expect(res.status).toBe(400);
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
 
   it('agent handoff_studio is refused before submit and on Free', async () => {
     const pre = JSON.parse((await runTool(paperRun(), { name: 'handoff_studio', args: {} })).observation);

@@ -5,21 +5,33 @@ import { safe } from '@/lib/route';
 
 export const maxDuration = 30;
 
+/**
+ * The plan comes from Muse unchecked, so a chatty one (9 steps, a 400-char
+ * line) used to fail the whole handoff with 400. Trim it to what the Studio
+ * description holds instead of refusing.
+ */
+const trimmed = (items: number) =>
+  z.array(z.string()).transform((a) => a.slice(0, items).map((x) => x.slice(0, 300))).optional();
+
 const Body = z.object({
   title: z.string().min(1).max(120),
   idea: z.string().min(1).max(5000),
-  summary: z.string().max(4000).optional(),
+  summary: z.string().transform((x) => x.slice(0, 4000)).optional(),
   buildable: z.boolean().optional(),
-  exists: z.array(z.string().max(300)).max(12).optional(),
-  missing: z.array(z.string().max(300)).max(12).optional(),
-  steps: z.array(z.string().max(300)).max(8).optional(),
+  exists: trimmed(12),
+  missing: trimmed(12),
+  steps: trimmed(8),
   files: z.array(z.object({ path: z.string().max(120), content: z.string().max(60_000) })).max(40),
   /** Paper runs: the tested claim, verdict line and sign-off travel in the description. */
   claim: z.string().max(2000).optional(),
   verdictLine: z.string().max(600).optional(),
   signoffLine: z.string().max(300).optional(),
-  /** History id of the Lab run; carried into the description as a link back. */
-  labRunId: z.string().max(40).optional(),
+  /**
+   * History id of the Lab run; carried into the description as a link back.
+   * null when History could not save (private mode, full storage): the
+   * handoff must still work then.
+   */
+  labRunId: z.string().max(40).nullish(),
   /** The visitor's own openidea.world API key; forwarded once, never stored. */
   apiKey: z.string().min(8).max(200),
 });
@@ -39,6 +51,6 @@ export const POST = safe(async (req: Request) => {
   if (total > 400_000) {
     return NextResponse.json({ ok: false, error: `Prototype is too large for Studio handoff (${Math.round(total / 1000)} KB). Remove generated files and try again.` }, { status: 400 });
   }
-  const r = await openInStudio({ title, idea, summary, buildable, exists, missing, steps, files, labRunId, claim, verdictLine, signoffLine }, apiKey);
+  const r = await openInStudio({ title, idea, summary, buildable, exists, missing, steps, files, labRunId: labRunId ?? undefined, claim, verdictLine, signoffLine }, apiKey);
   return NextResponse.json(r, { status: r.ok ? 200 : r.status ?? 502 });
 }, { spends: false });

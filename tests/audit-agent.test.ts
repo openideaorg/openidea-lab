@@ -184,9 +184,9 @@ describe('D route answers without keys', () => {
     expect(res.status).not.toBe(400);
   });
 
-  // BUG (documented): takeLabRunSlot() consumes a monthly run before overBudget() is checked,
+  // Regression: takeLabRunSlot() consumed a monthly run before overBudget() is checked,
   // so a start refused with 429 (budget) still uses up one of Free's 2 runs.
-  it.skip('a start refused by the budget stop should not consume a monthly run slot', async () => {
+  it('a start refused by the budget stop should not consume a monthly run slot', async () => {
     process.env.META_API_KEY = 'test-meta-key';
     mockAfter();
     vi.doMock('@/lib/budget', async (orig) => ({ ...(await orig<object>()), overBudget: async () => 'credit nearly used up' }));
@@ -196,15 +196,6 @@ describe('D route answers without keys', () => {
     expect((await labRunUsage('free')).used).toBe(0);
   });
 
-  it('documents current behaviour: budget-refused start still counts a run', async () => {
-    process.env.META_API_KEY = 'test-meta-key';
-    mockAfter();
-    vi.doMock('@/lib/budget', async (orig) => ({ ...(await orig<object>()), overBudget: async () => 'credit nearly used up' }));
-    const route = await import('@/app/api/lab/agent/route');
-    expect((await route.POST(post({ action: 'start', kind: 'idea', input: 'a soil moisture logger', planTier: 'free' }))).status).toBe(429);
-    const { labRunUsage } = await import('@/lib/agent/meter');
-    expect((await labRunUsage('free')).used).toBe(1);
-  });
 });
 
 describe('D2/D3 tool registry', () => {

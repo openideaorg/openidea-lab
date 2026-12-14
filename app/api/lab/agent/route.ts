@@ -1,6 +1,7 @@
 import { NextResponse, after } from 'next/server';
 import { z } from 'zod';
 import { safe } from '@/lib/route';
+import { clientIp, sha256 } from '@/lib/access';
 import { overBudget } from '@/lib/budget';
 import { getLabPlan, LAB_PLANS, LAB_PRO_MAX_PRICE_USD } from '@/lib/lab-plan';
 import { applyResume, createRun, getRun, runAgentInBackground } from '@/lib/agent/loop';
@@ -16,6 +17,10 @@ const Start = z.object({
   action: z.literal('start'),
   kind: z.enum(['idea', 'paper', 'photo']),
   input: z.string().min(5).max(60_000),
+  /**
+   * Ignored: the plan comes from the server (LAB_PLAN). Older pages still send
+   * it, so it stays accepted; trusting it let any visitor pick Pro for free.
+   */
   planTier: z.enum(['free', 'pro']).optional(),
   /** data:image/... URL for photo runs; held on the run for segment_photo. */
   image: z.string().startsWith('data:image/').max(MAX_PHOTO_CHARS).optional(),
@@ -82,14 +87,18 @@ export const POST = safe(async (req: Request) => {
   }
 
   if (body.action === 'start') {
-    const tier = body.planTier ?? getLabPlan().tier;
-    const meter = await takeLabRunSlot(tier);
+    // Budget first: a start the budget stop refuses must not use up a monthly run.
+    const blocked = await overBudget('meta');
+    if (blocked) return NextResponse.json({ ok: false, error: blocked, budget: true }, { status: 429 });
+
+    const tier = getLabPlan().tier;
+    // One allowance per visitor, not one shared 'anon' bucket that two
+    // visitors could use up for everyone. Hashed so raw IPs never become store keys.
+    const ownerId = (await sha256(`lab-owner:${clientIp(req)}`)).slice(0, 24);
+    const meter = await takeLabRunSlot(tier, ownerId);
     if (!meter.ok) {
       return NextResponse.json({ ok: false, error: meter.error, meter, upgrade: meter.upgrade, plans: LAB_PLANS }, { status: 402 });
     }
-
-    const blocked = await overBudget('meta');
-    if (blocked) return NextResponse.json({ ok: false, error: blocked, budget: true }, { status: 429 });
 
     const run = createRun({ kind: body.kind, input: body.input, planTier: tier, image: body.image });
     await saveProgress(run);

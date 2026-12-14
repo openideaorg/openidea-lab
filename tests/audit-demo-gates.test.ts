@@ -19,7 +19,7 @@ const fetchSpy = vi.fn(async () => {
 const CLEAR = [
   'UPSTASH_REDIS_REST_URL', 'UPSTASH_REDIS_REST_TOKEN', 'KV_REST_API_URL', 'KV_REST_API_TOKEN',
   'META_API_KEY', 'OPENIDEA_API_KEY', 'BASETEN_API_KEY', 'FIREWORKS_API_KEY', 'BASETEN_INFERENCE_API_KEY',
-  'LAB_PASSCODE', 'LAB_ADMIN_KEY', 'META_CREDIT_USD', 'LAB_BUDGET_STOP_PCT', 'LAB_RATE_LIMIT_PER_HOUR',
+  'LAB_PASSCODE', 'LAB_ADMIN_KEY', 'META_CREDIT_USD', 'LAB_BUDGET_STOP_PCT', 'LAB_RATE_LIMIT_PER_HOUR', 'LAB_TRUST_PROXY', 'VERCEL',
 ];
 
 beforeEach(() => {
@@ -136,17 +136,33 @@ describe('H1: passcode gate (middleware + /api/lab/enter)', () => {
     expect(last.error).toMatch(/^Too many attempts/);
   });
 
-  // Documents a weakness: the limit is keyed on the client-supplied X-Forwarded-For,
-  // so a guesser who rotates that header never hits the limit (outside a proxy that overwrites it).
-  it('rate limit is keyed on spoofable X-Forwarded-For (a fresh header value resets it)', async () => {
+  // Regression: the limit used to be keyed on the client-supplied X-Forwarded-For,
+  // so a guesser who rotated that header never hit it (lib/access.ts clientIp).
+  it('rotating X-Forwarded-For does not reset the passcode attempt limit', async () => {
     process.env.LAB_PASSCODE = 'audit-pass-1';
     process.env.LAB_RATE_LIMIT_PER_HOUR = '2';
     const { POST } = await import('@/app/api/lab/enter/route');
-    for (let i = 0; i < 3; i++) await POST(json('http://lab.test/api/lab/enter', { passcode: 'nope' }, { 'x-forwarded-for': '3.3.3.3' }));
-    const blocked = await POST(json('http://lab.test/api/lab/enter', { passcode: 'nope' }, { 'x-forwarded-for': '3.3.3.3' }));
-    expect(blocked.status).toBe(429);
-    const rotated = await POST(json('http://lab.test/api/lab/enter', { passcode: 'nope' }, { 'x-forwarded-for': '3.3.3.4' }));
-    expect(rotated.status).toBe(401);
+    for (let i = 0; i < 3; i++) await POST(json('http://lab.test/api/lab/enter', { passcode: 'nope' }, { 'x-forwarded-for': `3.3.3.${i}` }));
+    const rotated = await POST(json('http://lab.test/api/lab/enter', { passcode: 'nope' }, { 'x-forwarded-for': '3.3.3.9' }));
+    expect(rotated.status).toBe(429);
+  });
+
+  it('behind a trusted proxy, a value the client prepends is ignored (last entry wins)', async () => {
+    process.env.LAB_PASSCODE = 'audit-pass-1';
+    process.env.LAB_RATE_LIMIT_PER_HOUR = '2';
+    process.env.LAB_TRUST_PROXY = '1';
+    const { POST } = await import('@/app/api/lab/enter/route');
+    for (let i = 0; i < 3; i++) await POST(json('http://lab.test/api/lab/enter', { passcode: 'nope' }, { 'x-forwarded-for': `9.9.9.${i}, 3.3.3.3` }));
+    expect((await POST(json('http://lab.test/api/lab/enter', { passcode: 'nope' }, { 'x-forwarded-for': '1.1.1.1, 3.3.3.3' }))).status).toBe(429);
+    // A different real visitor (as the proxy saw it) still has their own allowance.
+    expect((await POST(json('http://lab.test/api/lab/enter', { passcode: 'nope' }, { 'x-forwarded-for': '3.3.3.4' }))).status).toBe(401);
+  });
+
+  it('on Vercel the platform-set x-real-ip is used, not X-Forwarded-For', async () => {
+    process.env.VERCEL = '1';
+    const { clientIp } = await import('@/lib/access');
+    const req = new Request('http://lab.test/', { headers: { 'x-real-ip': '5.5.5.5', 'x-forwarded-for': '6.6.6.6' } });
+    expect(clientIp(req)).toBe('5.5.5.5');
   });
 });
 
