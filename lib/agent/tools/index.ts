@@ -135,10 +135,8 @@ async function resolvePaperTool(run: LabRun, args: Record<string, unknown>): Pro
     if (typeof args.arxiv === 'string' && args.arxiv.trim()) one.arxiv = args.arxiv.trim();
     else if (typeof args.doi === 'string' && args.doi.trim()) one.doi = args.doi.trim();
     else if (typeof args.url === 'string' && args.url.trim()) one.url = args.url.trim();
-    else {
-      const detected = detectPaperId(run.input);
-      if (detected) Object.assign(one, detected);
-    }
+    // No args: fall through to detectPaperIds below. Filling `one` from the
+    // single-id detector here meant a multi-paper paste resolved only its first id.
     if (one.arxiv || one.doi || one.url) wanted.push(one);
   }
   if (!wanted.length) {
@@ -197,7 +195,10 @@ async function resolvePaperTool(run: LabRun, args: Record<string, unknown>): Pro
   }
   // Prefer extracted text as the paper-run input when the user only pasted
   // id(s) — single-paper case only, so a multi-paper paste keeps its context.
-  if (firstText && (run.input.length < 200 || (wanted.length === 1 && detectPaperId(run.input)))) {
+  // A paste naming several papers is a comparison request: replacing it with
+  // the first abstract lost the request, so rewrite only for one paper.
+  const onePaper = wanted.length === 1 && detectPaperIds(run.input).length <= 1;
+  if (firstText && onePaper && (run.input.length < 200 || detectPaperId(run.input))) {
     const first = succeeded[0].resource as { title?: string };
     run.input = [
       typeof first?.title === 'string' ? first.title : '',

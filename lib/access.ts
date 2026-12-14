@@ -58,9 +58,21 @@ function timingSafeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
+/**
+ * The visitor's IP, for the rate limit, the passcode attempt limit and the
+ * Free allowance. X-Forwarded-For is whatever the client sent unless a proxy
+ * we trust wrote it, and trusting it let a script send a fresh value per
+ * request and never hit a limit. So:
+ *   - on Vercel, the platform sets x-real-ip itself;
+ *   - behind another proxy (ALB, nginx) set LAB_TRUST_PROXY=1: the proxy
+ *     appends the address it saw, so the LAST entry is the real one;
+ *   - otherwise forwarded headers are ignored and every caller is 'local'.
+ */
 export function clientIp(req: Request): string {
-  const fwd = req.headers.get('x-forwarded-for');
-  return (fwd ? fwd.split(',')[0] : req.headers.get('x-real-ip') ?? 'local').trim();
+  const fwd = (req.headers.get('x-forwarded-for') ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  if (process.env.VERCEL) return req.headers.get('x-real-ip')?.trim() || fwd[0] || 'local';
+  if (process.env.LAB_TRUST_PROXY === '1') return fwd.at(-1) || req.headers.get('x-real-ip')?.trim() || 'local';
+  return 'local';
 }
 
 export const rateLimitPerHour = () => {

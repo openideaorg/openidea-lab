@@ -33,9 +33,18 @@ interface Props {
 }
 
 async function post<T>(url: string, body: unknown): Promise<{ ok: true; value: T; usage?: UsageEntry[] } | { ok: false; error: string; missing?: string; usage?: UsageEntry[] }> {
-  const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  let res: Response;
+  let text: string;
+  // A dropped connection rejects instead of answering; uncaught, it left the
+  // flow on "searching…" for good with no error and no Try again.
+  try {
+    res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    text = await res.text();
+  } catch {
+    return { ok: false, error: `Could not reach ${url} (network error or the connection dropped). Check your connection and try again.` };
+  }
   // A route that throws returns an empty or HTML body; say so instead of a JSON parse error.
-  const text = await res.text();
+
   if (!text) return { ok: false, error: `${url} returned an empty response (HTTP ${res.status}). See the pnpm dev terminal.` };
   try {
     return JSON.parse(text);
@@ -85,7 +94,16 @@ function Flow({ kind, title, placeholder, hint }: Props) {
     return r;
   }
 
+  /** Anything the steps throw (a runner crash, a bug) ends in the error box with Try again, never a stuck spinner. */
   async function start() {
+    try {
+      await runFlow();
+    } catch (e) {
+      fail(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function runFlow() {
     setStep('searching'); setLog([]); setError(null); setPlan(null); setFiles([]); setRun(null); setGraph(null); setUsage([]); setVerdict(null); setClaim(''); setScale(''); setSignoff(null); setBibtex('idle'); setSavedId(null);
 
     const found = await call<Resource[]>('/api/lab/search', { query: input.slice(0, 500), keep: 6 });

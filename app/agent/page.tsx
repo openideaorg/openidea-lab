@@ -5,11 +5,12 @@
  * Paid fence: Free teaser vs Lab Pro ≤ $20.
  */
 
-import { Suspense, useEffect, useState } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import type { LabRun, LabRunStatus, AgentTurnResult } from '@/lib/agent/types';
 import type { GeneratedFile } from '@/lib/muse';
-import { LAB_PLANS, LAB_PRO_MAX_PRICE_USD } from '@/lib/lab-plan';
+import { LAB_PRO_MAX_PRICE_USD } from '@/lib/lab-plan';
+import { agentRunToHistory, saveRun } from '@/lib/history';
 import { StudioButton } from '../studio-button';
 import { UsagePanel } from '../usage-panel';
 
@@ -76,8 +77,9 @@ function AgentPageInner() {
   const [input, setInput] = useState('');
   const [photo, setPhoto] = useState<string | null>(null);
   const [photoName, setPhotoName] = useState<string | null>(null);
-  const [planTier, setPlanTier] = useState<'free' | 'pro'>('free');
   const [run, setRun] = useState<LabRun | null>(null);
+  const [savedId, setSavedId] = useState<string | null>(null);
+  const savedRuns = useRef(new Set<string>());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [upgrade, setUpgrade] = useState(false);
@@ -88,6 +90,15 @@ function AgentPageInner() {
     const k = params.get('kind');
     if (k === 'paper' || k === 'idea' || k === 'photo') setKind(k);
   }, [params]);
+
+  // Save each finished run to History once, like /idea and /paper do.
+  useEffect(() => {
+    if (!run || savedRuns.current.has(run.id)) return;
+    const entry = agentRunToHistory(run);
+    if (!entry) return;
+    savedRuns.current.add(run.id);
+    setSavedId(saveRun(entry)?.id ?? null);
+  }, [run]);
 
   async function applyResult(first: ApiResult<{ run: LabRun }>) {
     const r = first.ok ? await settle(first.value.run, setRun) : first;
@@ -112,11 +123,12 @@ function AgentPageInner() {
     setBusy(true);
     setError(null);
     setRun(null);
+    setSavedId(null);
     // Photo runs carry the image on the run; the controller calls segment_photo with {}.
     const r = await post<{ run: LabRun }>(
       kind === 'photo' && photo
-        ? { action: 'start', kind, input, planTier, image: photo }
-        : { action: 'start', kind, input, planTier },
+        ? { action: 'start', kind, input, image: photo }
+        : { action: 'start', kind, input },
     );
     await applyResult(r);
   }
@@ -189,7 +201,8 @@ function AgentPageInner() {
       )
       .join('\n\n') ?? '';
 
-  const canExportCitations = planTier === 'pro' || run?.planTier === 'pro';
+  // The server decides the plan (LAB_PLAN); a picker here let anyone choose Pro.
+  const canExportCitations = run?.planTier === 'pro';
 
   return (
     <div className="grid gap-6 lg:grid-cols-[1fr_1.1fr]">
@@ -213,21 +226,11 @@ function AgentPageInner() {
               <option value="photo">Photo</option>
             </select>
           </label>
-          <label className="flex items-center gap-2">
-            Plan
-            <select
-              value={planTier}
-              onChange={(e) => setPlanTier(e.target.value as 'free' | 'pro')}
-              className="rounded border border-[var(--line)] bg-[var(--surface)] px-2 py-1"
-            >
-              <option value="free">
-                Free — {LAB_PLANS.free.labRunsPerMonth} runs
-              </option>
-              <option value="pro">
-                Lab Pro ${LAB_PLANS.pro.priceUsd} — {LAB_PLANS.pro.labRunsPerMonth} runs
-              </option>
-            </select>
-          </label>
+          {run ? (
+            <span className="flex items-center gap-2 text-[var(--muted)]">
+              Plan: {run.planTier === 'pro' ? 'Lab Pro' : 'Free'}
+            </span>
+          ) : null}
         </div>
 
         <textarea
@@ -363,7 +366,7 @@ function AgentPageInner() {
                 idea={run.input}
                 summary={run.plan?.summary}
                 files={run.files}
-                runId={run.id}
+                runId={savedId}
               />
             ) : null}
           </div>
